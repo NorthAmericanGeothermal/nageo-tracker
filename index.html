@@ -430,9 +430,8 @@ tr:last-child td{border-bottom:none;}
   <div class="login-card">
     <div class="login-logo">NAGeo <span>Tracker</span></div>
     <div class="login-sub">North American GeoThermal &mdash; Install Management</div>
-    <div class="pin-row"><input type="password" class="pin-input" id="pin-input" placeholder="Enter your PIN" maxlength="6" inputmode="numeric"></div>
-    <button class="login-btn" onclick="doLogin()">Sign in</button>
-    <div class="login-error" id="login-error"></div>
+    <div class="login-error" id="login-error" style="display:block">Checking your sign-in&hellip;</div>
+    <button class="login-btn" onclick="goHub()">Go to sign-in</button>
   </div>
 </div>
 <div id="app">
@@ -607,46 +606,37 @@ var emailTemplates = {}, jobEmails = [], gmailPool = [];
 var GREC_SEND_EMAIL_URL = 'https://hpgwwegjsxyxovdattoc.supabase.co/functions/v1/grec-send-email';
 var GOOGLE_CLIENT_ID = "924555050056-jp3k8vpo89tb14vfghjqefrb1aaik21e.apps.googleusercontent.com";
 var GOOGLE_OAUTH_REDIRECT_URI = SUPABASE_URL + "/functions/v1/lead-gmail-oauth";
+var HUB_URL = 'https://northamericangeothermal.github.io/nageo-hub/';
+var APP_KEY = 'tracker';
+function goHub() { location.replace(HUB_URL + '?next=' + encodeURIComponent(location.href)); }
+function showDenied(msg) {
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('login-screen').style.display = 'flex';
+  document.getElementById('login-error').textContent = msg;
+}
+// One login for every NAGeo site: sign in at the hub. The database decides who may do what.
 async function init() {
-  var saved = localStorage.getItem('nageo_user');
-  if (saved) { currentUser = JSON.parse(saved); showApp(); }
-  else { await loadUsers(); showLogin(); }
+  try {
+    var s = (await sb.auth.getSession()).data.session;
+    if (!s) { goHub(); return; }
+    var p = (await sb.from('staff_profiles').select('full_name,is_admin,active,legacy_user_id').eq('user_id', s.user.id).maybeSingle()).data;
+    if (!p || !p.active) { showDenied('This account does not have access. Ask Michael.'); return; }
+    if (!p.is_admin) {
+      var a = (await sb.from('staff_apps').select('app_key').eq('user_id', s.user.id).eq('app_key', APP_KEY)).data || [];
+      if (!a.length) { showDenied('You do not have access to this site. Ask Michael.'); return; }
+    }
+    await loadUsers();
+    var legacy = users.find(function(u){ return u.id === p.legacy_user_id; });
+    currentUser = Object.assign({ role: 'tech' }, legacy || {}, { id: p.legacy_user_id, name: p.full_name, pin: '' });
+    sb.auth.onAuthStateChange(function(ev){ if (ev === 'SIGNED_OUT') goHub(); });
+    showApp();
+  } catch (e) { showDenied('Could not check your sign-in. Check your internet and refresh.'); }
 }
 async function loadUsers() {
   var res = await sb.from('users').select('*').order('name');
   users = res.data || [];
 }
-function showLogin() {
-  document.getElementById('login-screen').style.display = 'flex';
-  document.getElementById('app').style.display = 'none';
-}
-async function doLogin() {
-  var pin = document.getElementById('pin-input').value.trim();
-  if (!pin) { document.getElementById('login-error').textContent = 'Please enter your PIN.'; return; }
-  var user = users.find(function(u){return u.pin === pin;});
-  if (!user) {
-    document.getElementById('login-error').textContent = 'PIN not recognized. Try again.';
-    document.getElementById('pin-input').value = ''; return;
-  }
-  currentUser = user;
-  localStorage.setItem('nageo_user', JSON.stringify(user));
-  showApp();
-}
-document.addEventListener('keydown', function(e) {
-  if (e.key==='Enter' && document.getElementById('login-screen').style.display!=='none') doLogin();
-});
-document.getElementById('pin-input').addEventListener('input', function() {
-  if (this.value.length >= 4) {
-    var user = users.find(function(u){ return u.pin === this.value; }, this);
-    if (user) doLogin();
-  }
-});
-function doLogout() {
-  currentUser = null; localStorage.removeItem('nageo_user');
-  document.getElementById('app').style.display = 'none';
-  document.getElementById('login-screen').style.display = 'flex';
-  document.getElementById('pin-input').value = '';
-}
+async function doLogout() { try { await sb.auth.signOut(); } catch (e) {} goHub(); }
 async function showApp() {
   document.getElementById('login-screen').style.display = 'none';
   document.getElementById('app').style.display = 'block';
@@ -2432,7 +2422,6 @@ async function setDefaultGmail(email){
   var r = await sb.from('users').update({ default_gmail_email: email }).eq('id', currentUser.id);
   if (r.error) { showToast('Could not save default: ' + r.error.message); return; }
   currentUser.default_gmail_email = email;
-  localStorage.setItem('nageo_user', JSON.stringify(currentUser));
   renderGmailPoolInEmailSettings();
   showToast('Default Gmail set to ' + email + '.');
 }
