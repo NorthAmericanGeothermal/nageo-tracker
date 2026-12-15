@@ -585,20 +585,31 @@ tr:last-child td{border-bottom:none;}
 <script>
 var SUPABASE_URL = 'https://hpgwwegjsxyxovdattoc.supabase.co';
 var SUPABASE_KEY = 'sb_publishable_D2PqYQoJjZ8koEM9NPvmeg_KB_Wa66H';
-/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, and falls back to a cookie. */
+/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, then falls back to a cookie, then to per-tab storage. */
 var NAGEO_SESSION_KEY = 'nageo-sess';
 var nageoStore = (function(){
-  var CK = 'nageo_s_', CHUNK = 1200, mem = {};
+  var CK = 'nageo_s_', CHUNK = 900, mem = {};
   function ckGet(k){ try { var out = '', i = 0, m; for (;;) { m = document.cookie.match(new RegExp('(?:^|; )' + CK + i + '=([^;]*)')); if (!m) break; out += decodeURIComponent(m[1]); i++; } return i ? out : null; } catch (e) { return null; } }
   function ckDel(k){ try { for (var i = 0; i < 12; i++) document.cookie = CK + i + '=; path=/; max-age=0; SameSite=Lax; Secure'; } catch (e) {} }
   function ckSet(k, v){ try { ckDel(k); var n = Math.ceil(v.length / CHUNK); if (n > 12) return false; for (var i = 0; i < n; i++) document.cookie = CK + i + '=' + encodeURIComponent(v.slice(i * CHUNK, (i + 1) * CHUNK)) + '; path=/; max-age=604800; SameSite=Lax; Secure'; return ckGet(k) === v; } catch (e) { return false; } }
+  function ssGet(k){ try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+  function ssSet(k, v){ try { sessionStorage.setItem(k, v); return sessionStorage.getItem(k) === v; } catch (e) { return false; } }
   return {
-    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} if (v) return v; v = ckGet(k); return v || mem[k] || null; },
-    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); delete mem[k]; return; } if (!ckSet(k, v)) mem[k] = v; },
-    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); delete mem[k]; }
+    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} return v || ckGet(k) || ssGet(k) || mem[k] || null; },
+    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; return; } var c = ckSet(k, v); var s = ssSet(k, v); if (!c && !s) mem[k] = v; },
+    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; }
   };
 })();
 var NAGEO_AUTH = { storage: nageoStore, storageKey: NAGEO_SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false };
+// If the hub just sent the person back and there is still no login, stop bouncing and say why.
+function nageoLooped(){ return /[?&]nhb=1(&|$)/.test(location.search); }
+function nageoWhy(){
+  var t = function(f){ try { return f() ? 'ok' : 'LOST'; } catch (e) { return 'blocked'; } };
+  var ls = t(function(){ localStorage.setItem('nt','1'); var r = localStorage.getItem('nt')==='1'; localStorage.removeItem('nt'); return r; });
+  var ss = t(function(){ sessionStorage.setItem('nt','1'); var r = sessionStorage.getItem('nt')==='1'; sessionStorage.removeItem('nt'); return r; });
+  var ck = t(function(){ document.cookie='nt=1; path=/; SameSite=Lax; Secure'; var r = /(?:^|; )nt=1/.test(document.cookie); document.cookie='nt=; path=/; max-age=0; Secure'; return r; });
+  return 'Signed in at the hub, but this page could not see the login. Browser storage: local=' + ls + ', tab=' + ss + ', cookie=' + ck + '. Try Ctrl+Shift+R, or turn off extensions for this site.';
+}
 var sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: NAGEO_AUTH });
 var MS = ['Equipment ordered','Equipment delivered','Permits pulled','Drilling / loop field','Equipment installation','Startup & commissioning','Yard remediation','Final inspection','Job complete'];
 var SCHEDULED_MS = [1,3,4,5,6,7];
@@ -632,7 +643,7 @@ function showDenied(msg) {
 async function init() {
   try {
     var s = (await sb.auth.getSession()).data.session;
-    if (!s) { goHub(); return; }
+    if (!s) { if (nageoLooped()) { showDenied(nageoWhy()); return; } goHub(); return; }
     var p = (await sb.from('staff_profiles').select('full_name,is_admin,active,legacy_user_id').eq('user_id', s.user.id).maybeSingle()).data;
     if (!p || !p.active) { showDenied('This account does not have access. Ask Michael.'); return; }
     if (!p.is_admin) {
